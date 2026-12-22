@@ -10,8 +10,9 @@ A three-button wall controller prototype for the millivolt gas stove at Stargaze
 - 320 × 240 screen with OFF on black, a dark-red background and monochrome flame glyph tinted orange during a heat request, basement temperature, and an Out of Order indication.
 - Native encrypted ESPHome API, OTA updates, Home Assistant power control, one-minute runtime slider, remaining-time telemetry and diagnostic reboot buttons. No device web page.
 - Out of Order lockout, kept across reboots, that rejects every start path. A new installation starts unlocked.
-- Display wake at 100% for button activity and power restoration; 20 seconds later, 40% on external power or off on battery.
-- Motion from either basement or house sensor wakes the display on external power; 30 minutes with neither active shuts it off.
+- Display wake at 100% for button activity, power restoration and boot on external power; 20 seconds later, 40% on external power or off on battery.
+- Motion, a heat start or a lockout change wakes the display at 40%, on external power only.
+- The display turns off 30 minutes after the last activity, but not while motion or heat is active.
 - IP5306 battery estimate, USB power and charge-full telemetry.
 - Remaining time is saved to flash. Heat resumes after power loss only if **Fireplace Resume After Power Loss** is switched on (off by default).
 

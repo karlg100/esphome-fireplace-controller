@@ -6,4 +6,8 @@
 - Out of Order now blocks the slider and `start_for` as well as the buttons and Power switch.
 - Lockout switch no longer replays its own saved state at boot.
 - Removed the device web page (`web_server`).
+- Display now times out after boot and button presses, not only after motion.
+- Motion no longer wakes the display on battery; boot wake no longer waits for Home Assistant.
+- Heat start and lockout changes wake the display; it stays on while heat runs on external power.
+- Center button debounced like the other two.
 - These changes have not been flashed or bench tested.

@@ -23,6 +23,13 @@ esphome:
       - logger.log:
           format: "Boot: restored minutes_left=%d, ooo_flag=%d"
           args: [ 'id(minutes_left)', 'id(ooo_flag)' ]
+      # Screen wake must not depend on Home Assistant being reachable
+      - delay: 1s
+      - if:
+          condition:
+            binary_sensor.is_on: ip5306_usb_plugged
+          then:
+            - script.execute: backlight_bump
       - wait_until:
           api.connected
       - delay: 1s
@@ -49,12 +56,6 @@ esphome:
               - lambda: 'return !id(ooo_flag);'
           then:
             - switch.turn_on: call_for_heat
-      # Wake screen if wall power present
-      - if:
-          condition:
-            binary_sensor.is_on: ip5306_usb_plugged
-          then:
-            - script.execute: backlight_bump
       - globals.set:
           id: booting
           value: 'false'
@@ -182,9 +183,12 @@ globals:
 
 
 script:
+  # Button press or power restore: full brightness, then dim (USB) or off (battery)
   - id: backlight_bump
     mode: restart
     then:
+      - script.stop: backlight_battery_shutdown
+      - script.execute: screen_idle_timer
       - light.turn_on:
           id: display_backlight
           brightness: 100%
@@ -219,18 +223,29 @@ script:
                 then:
                   - light.turn_off: display_backlight
 
-  # motion activated screen saver
-  - id: no_motion_off_timer
+  # Motion, heat start, lockout change: wake dimmed, on USB power only
+  - id: screen_wake
+    then:
+      - script.execute: screen_idle_timer
+      - if:
+          condition:
+            and:
+              - binary_sensor.is_on: ip5306_usb_plugged
+              - light.is_off: display_backlight
+          then:
+            - light.turn_on:
+                id: display_backlight
+                brightness: 40%
+
+  # 30 minutes after the last activity, unless motion or heat is still active.
+  # Both restart this timer when they end.
+  - id: screen_idle_timer
     mode: restart
     then:
       - delay: 30min
       - if:
           condition:
-            and:
-              # Still no motion?
-              - lambda: 'return !id(any_motion).state;'
-              # And the backlight is currently on?
-              - light.is_on: display_backlight
+            lambda: 'return !id(any_motion).state && !id(call_for_heat).state;'
           then:
             - light.turn_off: display_backlight
 
@@ -295,6 +310,9 @@ binary_sensor:
         pullup: false
         pulldown: false
       inverted: true
+    filters:
+      - delayed_on: 10ms
+      - delayed_off: 10ms
     on_press:
       then:
         - lambda: |-
@@ -360,21 +378,10 @@ binary_sensor:
       return id(ha_motion_basement).state || id(mountain_house_motion).state;
     on_press:
       then:
-        # Motion started: cancel any pending off timer
-        - script.stop: no_motion_off_timer
-        # If the display is off, turn it on at 40%
-        - if:
-            condition:
-              not:
-                light.is_on: display_backlight
-            then:
-              - light.turn_on:
-                  id: display_backlight
-                  brightness: 40%
+        - script.execute: screen_wake
     on_release:
       then:
-        # Motion cleared (both idle): start the 30-minute off timer
-        - script.execute: no_motion_off_timer
+        - script.execute: screen_idle_timer
 
 sensor:
   - platform: homeassistant
@@ -427,10 +434,16 @@ switch:
             return;
           }
       - script.execute: publish_minutes
+      - if:
+          condition:
+            switch.is_on: call_for_heat
+          then:
+            - script.execute: screen_wake
 
     # 🚫 DON'T force minutes_left = 0 here; that’s what was clobbering the restore.
     on_turn_off:
       - script.execute: publish_minutes
+      - script.execute: screen_idle_timer
       - if:
           condition:
             lambda: 'return id(minutes_left) == 0;'
@@ -485,6 +498,7 @@ switch:
           then:
             - script.execute: save_minutes
             - script.execute: save_ooo
+            - script.execute: screen_wake
 
     turn_off_action:
       - lambda: |-
@@ -494,6 +508,7 @@ switch:
             lambda: 'return !id(booting);'
           then:
             - script.execute: save_ooo
+            - script.execute: screen_wake
 
   - platform: template
     id: resume_after_power_loss
@@ -603,8 +618,7 @@ light:
     output: gpio_32_backlight_pwm
     name: "Display Backlight"
     id: display_backlight
-#    restore_mode: ALWAYS_ON
-    restore_mode: RESTORE_DEFAULT_OFF
+    restore_mode: ALWAYS_OFF  # boot logic decides whether to wake
 
 font:
   - file: "gfonts://Roboto"

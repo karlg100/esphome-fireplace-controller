@@ -20,6 +20,11 @@ This checklist is **not certification**. All software tests must be performed wi
 | Reboot mid-timer, resume on | Heat resumes after HA reconnects, never while locked out | Pending |
 | USB removal/reapplication | No unexpected relay transition; screen off after 20 s on battery, wakes upon return | Original capacitor test passed; system retest pending |
 | Both HA motion sensors idle for 30 min | Display off; motion on either wakes it on external power | Pending |
+| Boot with no motion, or one button press, then 30 min idle | Display off | Pending |
+| Motion on battery | Display stays off | Pending |
+| Heat running for more than 30 min on external power | Display stays on; off 30 min after heat ends | Pending |
+| Boot with Home Assistant unreachable | Display wakes on external power | Pending |
+| Unplug USB, press a button within 20 s | Full 20 s wake, then off | Pending |
 | Buttons on battery | Screen wakes at 100%, off after 20 seconds | Pending |
 | HA unavailable, Wi-Fi disconnect, OTA/resets | No unintended heat; local shutdown remains functional | Pending |
 | Rapid power cycling, very low battery, exhausted battery | Physical contacts reliably open on controller power loss; no startup pulse | Pending |

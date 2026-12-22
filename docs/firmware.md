@@ -4,6 +4,17 @@
 
 The local center button starts 30 minutes; left and right adjust by 10 within 0-120. The Home Assistant slider and the `start_for` action set the remaining minutes and start heat. **Fireplace Power** turns heat on only when minutes are already set. A one-minute interval counts down and stops heat at zero.
 
+## Screen
+
+| Event | On USB power | On battery |
+| --- | --- | --- |
+| Button, USB restored | 100%, then 40% after 20 s | 100%, then off after 20 s (buttons) |
+| Boot | Same as a button | Stays off |
+| Motion, heat start, lockout change | 40% if the screen was off | No change |
+| USB removed | | Off after 20 s |
+
+`screen_idle_timer` restarts on every event above and when motion or heat ends. After 30 minutes it turns the screen off unless motion or heat is still active. Boot wake does not wait for Home Assistant.
+
 ## Out of Order lockout
 
 While the lockout is on, every start path sets or keeps the timer at zero: buttons, slider, `start_for`, Power and resume after power loss. The `call_for_heat` output also turns itself off if anything else switches it on. This is a software lockout, not a safety interlock.
