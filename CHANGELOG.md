@@ -10,4 +10,5 @@
 - Motion no longer wakes the display on battery; boot wake no longer waits for Home Assistant.
 - Heat start and lockout changes wake the display; it stays on while heat runs on external power.
 - Center button debounced like the other two.
-- These changes have not been flashed or bench tested.
+- Added reset-reason and connection-status diagnostics.
+- Flashed to the prototype over the air; bench tests in the commissioning list are still pending.

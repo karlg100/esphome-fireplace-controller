@@ -15,6 +15,8 @@ Add the device under **Settings → Devices & services → ESPHome** once flashe
 | M5 Basic Charge Full | binary_sensor | Charge-full flag |
 | Stove WiFi RSSI | sensor | Wi-Fi signal |
 | Stove Uptime (s) | sensor | Uptime for power-loss tests |
+| Stove Status | binary_sensor | Connected / disconnected |
+| Stove Reset Reason | sensor (diagnostic) | Why the board last restarted |
 | Gas Stove Controller Reboot | button | Restart |
 | Gas Stove Controller Safe Reboot | button | Save the timer and stop bench output before restart |
 

@@ -74,6 +74,16 @@ esp32:
 logger:
   level: DEBUG
 
+# Reset reason, for diagnosing unexpected reboots
+debug:
+  update_interval: 60s
+
+text_sensor:
+  - platform: debug
+    reset_reason:
+      name: "Stove Reset Reason"
+      entity_category: diagnostic
+
 # Home Assistant time
 time:
   - platform: homeassistant
@@ -358,6 +368,10 @@ binary_sensor:
         - script.execute: backlight_bump
         - script.execute: publish_minutes
         - script.execute: save_minutes
+
+  # Connection status as seen by Home Assistant
+  - platform: status
+    name: "Stove Status"
 
   # motion sensors for display saving
   - platform: homeassistant
