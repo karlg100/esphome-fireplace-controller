@@ -1,0 +1,672 @@
+esphome:
+  name: gas-stove-controller
+  friendly_name: Gas Stove Controller
+  on_boot:
+    priority: 800
+    then:
+      - globals.set:
+          id: booting
+          value: 'true'
+    # Make the UI reflect the stored flag WITHOUT firing actions
+      - if:
+          condition:
+            lambda: 'return id(ooo_flag);'
+          then:
+            - switch.template.publish:
+                id: out_of_order
+                state: ON
+          else:
+            - switch.template.publish:
+                id: out_of_order
+                state: OFF
+      - delay: 100ms 
+      - logger.log:
+          format: "Boot: restored minutes_left=%d, ooo_flag=%d"
+          args: [ 'id(minutes_left)', 'id(ooo_flag)' ]
+      - wait_until:
+          api.connected
+      - delay: 1s
+      - script.execute: publish_minutes
+      # OOO handling on reboot
+      - if:
+          condition:
+            lambda: 'return id(ooo_flag);'
+          then:
+            - switch.template.publish:
+                id: out_of_order
+                state: ON
+          else:
+            - switch.template.publish:
+                id: out_of_order
+                state: OFF
+
+      # Resume heat only if user permits and there was time left
+      - if:
+          condition:
+            and:
+              - switch.is_on: resume_after_power_loss
+              - lambda: 'return id(minutes_left) > 0;'
+              - lambda: 'return !id(ooo_flag);'
+          then:
+            - switch.turn_on: call_for_heat
+      # Wake screen if wall power present
+      - if:
+          condition:
+            binary_sensor.is_on: ip5306_usb_plugged
+          then:
+            - script.execute: backlight_bump
+      - globals.set:
+          id: booting
+          value: 'false'
+
+esp32:
+  board: esp32dev
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+    advanced:
+        minimum_chip_revision: "3.1"
+
+# psram:
+
+# Enable logging
+logger:
+  level: DEBUG
+
+# Home Assistant time
+time:
+  - platform: homeassistant
+    id: ha_time
+
+preferences:
+  flash_write_interval: 10s
+
+# Enable Home Assistant API
+api:
+  encryption:
+    key: !secret fireplace_api_key
+  actions:
+    - action: start_for
+      variables:
+        minutes: int
+      then:
+        - lambda: |-
+            if (minutes < 0) minutes = 0;
+            if (minutes > 120) minutes = 120;
+            if (id(ooo_flag)) minutes = 0;  // Out of Order blocks remote starts
+            id(minutes_left) = minutes;
+            if (minutes > 0) id(call_for_heat).turn_on();
+        - script.execute: publish_minutes
+        - script.execute: save_minutes 
+    - action: stop
+      then:
+        - switch.turn_off: call_for_heat
+        - lambda: 'id(minutes_left) = 0;'
+        - script.execute: publish_minutes
+        - script.execute: save_minutes 
+
+ota:
+  - platform: esphome
+    password: !secret fireplace_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  use_address: !secret fireplace_address
+  # Enable fallback hotspot (captive portal) in case wifi connection fails
+  ap:
+    ssid: "GS Fallback Hotspot"
+    password: !secret fireplace_fallback_password
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/ssieb/custom_components
+    components: [ip5306]
+#   - source:
+#      type: git
+#      url: https://github.com/karlg100/esphome-display-screenshot
+#      ref: psramless
+#    components: [display_capture]
+#    refresh: always
+
+captive_portal:
+
+i2c:
+  sda: GPIO21
+  scl: GPIO22
+  scan: true
+  frequency: 100kHz  # a standard, stable rate
+
+spi:
+  clk_pin: GPIO18
+  mosi_pin: GPIO23
+
+uart:
+  tx_pin: GPIO17
+  rx_pin: GPIO16
+  baud_rate: 9600
+
+ip5306:
+  address: 0x75           # M5 Basic v2.7 uses the custom I2C IP5306 at 0x75
+  battery_level:
+    name: "M5 Basic Battery %"
+  charger_connected:
+    name: "M5 Basic USB Power"
+    id: ip5306_usb_plugged
+  charge_full:
+    name: "M5 Basic Charge Full"
+  
+# Countdown state (0–120 min)
+globals:
+  - id: minutes_left
+    type: int
+    restore_value: true
+    initial_value: '0'
+
+  - id: ooo_flag
+    type: bool
+    restore_value: true         # persist across reboots
+    initial_value: 'false'
+
+  # power state tracking
+  - id: last_usb_plugged
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+  - id: booting
+    type: bool
+    restore_value: false
+    initial_value: 'true'
+
+
+script:
+  - id: backlight_bump
+    mode: restart
+    then:
+      - light.turn_on:
+          id: display_backlight
+          brightness: 100%
+      - delay: 20s
+      - if:
+          condition:
+            light.is_on: display_backlight
+          then:
+            - if:
+                condition:
+                  binary_sensor.is_on: ip5306_usb_plugged
+                then:
+                  - light.turn_on:
+                      id: display_backlight
+                      brightness: 40%
+                else:
+                  - light.turn_off: display_backlight
+
+  # shutdown the backlight on power removal to save battery
+  - id: backlight_battery_shutdown
+    mode: restart
+    then:
+      - if:
+          condition:
+            light.is_on: display_backlight
+          then:
+            - delay: 20s
+            - if:
+                condition:
+                  not:
+                    binary_sensor.is_on: ip5306_usb_plugged
+                then:
+                  - light.turn_off: display_backlight
+
+  # motion activated screen saver
+  - id: no_motion_off_timer
+    mode: restart
+    then:
+      - delay: 30min
+      - if:
+          condition:
+            and:
+              # Still no motion?
+              - lambda: 'return !id(any_motion).state;'
+              # And the backlight is currently on?
+              - light.is_on: display_backlight
+          then:
+            - light.turn_off: display_backlight
+
+  # publish only on a chnage
+  - id: publish_minutes
+    then:
+      - lambda: |-
+          id(minutes_remaining_sensor).publish_state((float) id(minutes_left));
+          id(fireplace_minutes).publish_state((float) id(minutes_left));
+
+  - id: save_minutes
+    then:
+      # Persist minutes_left to flash and publish to HA
+      - globals.set:
+          id: minutes_left
+          value: !lambda 'return id(minutes_left);'
+      - logger.log:
+          format: "SAVE: minutes_left persisted to %d"
+          args: ['id(minutes_left)']
+  
+  - id: save_ooo
+    then:
+      - globals.set:
+          id: ooo_flag
+          value: !lambda 'return id(ooo_flag);'
+      - logger.log:
+          format: "SAVE: ooo_flag persisted to %d"
+          args: ['(int)id(ooo_flag)']
+
+# Buttons: A (left)=GPIO39, B (center)=GPIO38, C (right)=GPIO37
+binary_sensor:
+  # LEFT = -10 minutes (allowed even in OOO; it can only reduce/run-down time)
+  - platform: gpio
+    id: btn_left
+    pin:
+      number: GPIO39
+      mode:
+        input: true
+        pullup: false
+        pulldown: false
+      inverted: true
+    filters:
+      - delayed_on: 10ms
+      - delayed_off: 10ms
+    on_press:
+      then:
+        - lambda: |-
+            id(minutes_left) = std::max(0, id(minutes_left) - 10);
+            if (id(minutes_left) == 0) id(call_for_heat).turn_off();
+        - component.update: tft
+        - script.execute: backlight_bump
+        - script.execute: publish_minutes
+        - script.execute: save_minutes
+
+  # CENTER = ON/OFF (blocked when Out of Order is ON)
+  - platform: gpio
+    id: btn_center
+    pin:
+      number: GPIO38
+      mode:
+        input: true
+        pullup: false
+        pulldown: false
+      inverted: true
+    on_press:
+      then:
+        - lambda: |-
+            if (id(out_of_order).state) {
+              ESP_LOGI("fireplace", "OOO active - center press ignored");
+              return;
+            }
+            if (id(call_for_heat).state) {
+              id(call_for_heat).turn_off();
+              id(minutes_left) = 0;
+            } else {
+              id(minutes_left) = 30;
+              id(call_for_heat).turn_on();
+            }
+        - component.update: tft
+        - script.execute: backlight_bump
+        - script.execute: publish_minutes
+        - script.execute: save_minutes
+
+  # RIGHT = +10 minutes (blocked when OOO is ON AND heat is OFF)
+  - platform: gpio
+    id: btn_right
+    pin:
+      number: GPIO37
+      mode:
+        input: true
+        pullup: false
+        pulldown: false
+      inverted: true
+    filters:
+      - delayed_on: 10ms
+      - delayed_off: 10ms
+    on_press:
+      then:
+        - lambda: |-
+            if (id(ooo_flag)) {
+              ESP_LOGI("fireplace", "OOO active - right press ignored");
+              return;
+            }
+            id(minutes_left) = std::min(120, id(minutes_left) + 10);
+            if (!id(call_for_heat).state && id(minutes_left) > 0) id(call_for_heat).turn_on();
+        - component.update: tft
+        - script.execute: backlight_bump
+        - script.execute: publish_minutes
+        - script.execute: save_minutes
+
+  # motion sensors for display saving
+  - platform: homeassistant
+    id: ha_motion_basement
+    entity_id: binary_sensor.basement_motion
+    internal: true
+
+  - platform: homeassistant
+    id: mountain_house_motion
+    entity_id: binary_sensor.mountain_house_motion
+    internal: true
+
+  # Combined motion: true if either sensor is active
+  - platform: template
+    id: any_motion
+    internal: true
+    lambda: |-
+      return id(ha_motion_basement).state || id(mountain_house_motion).state;
+    on_press:
+      then:
+        # Motion started: cancel any pending off timer
+        - script.stop: no_motion_off_timer
+        # If the display is off, turn it on at 40%
+        - if:
+            condition:
+              not:
+                light.is_on: display_backlight
+            then:
+              - light.turn_on:
+                  id: display_backlight
+                  brightness: 40%
+    on_release:
+      then:
+        # Motion cleared (both idle): start the 30-minute off timer
+        - script.execute: no_motion_off_timer
+
+sensor:
+  - platform: homeassistant
+    id: basement_temp
+    entity_id: sensor.basement_temperature  # <-- change to your entity id
+    internal: true
+
+  - platform: template
+    id: minutes_remaining_sensor
+    name: "Fireplace Minutes Remaining"
+    unit_of_measurement: "min"
+    accuracy_decimals: 0
+    state_class: measurement
+    update_interval: never
+    lambda: |-
+      return (float) id(minutes_left);
+
+  - platform: wifi_signal
+    name: "Stove WiFi RSSI"
+    update_interval: 30s
+  - platform: uptime
+    name: "Stove Uptime (s)"
+    update_interval: 30s
+
+# Relay output: drives a dry-contact module; wire COM/NO across the stove thermostat terminals
+switch:
+  # Low-level relay (kept internal so guests/you don't flip it directly in HA)
+  - platform: gpio
+    id: call_for_heat
+    name: "Gas Stove - Call For Heat"
+    internal: true
+    pin:
+      number: GPIO19
+      mode: OUTPUT
+      inverted: false
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      - lambda: |-
+          // SAFETY: last line of defence, no start path may bypass Out of Order.
+          if (id(ooo_flag)) {
+            ESP_LOGW("fireplace", "call_for_heat ON while Out of Order -> turning OFF");
+            id(minutes_left) = 0;
+            id(call_for_heat).turn_off();
+            return;
+          }
+          // SAFETY: don't invent time on boot/brownout glitches.
+          if (id(minutes_left) <= 0) {
+            ESP_LOGW("fireplace", "call_for_heat ON with 0 minutes -> turning OFF");
+            id(call_for_heat).turn_off();
+            return;
+          }
+      - script.execute: publish_minutes
+
+    # 🚫 DON'T force minutes_left = 0 here; that’s what was clobbering the restore.
+    on_turn_off:
+      - script.execute: publish_minutes
+      - if:
+          condition:
+            lambda: 'return id(minutes_left) == 0;'
+          then:
+            - script.execute: save_minutes
+
+  # Remote master switch exposed to Home Assistant
+  - platform: template
+    id: fireplace_power
+    name: "Fireplace Power"
+    icon: "mdi:fire"
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - lambda: |-
+          if (id(out_of_order).state) {
+            ESP_LOGI("fireplace", "Out of Order active - remote turn_on ignored");
+            return;
+          }
+          // SAFETY: require minutes already set (via slider/buttons/service)
+          if (id(minutes_left) <= 0) {
+            ESP_LOGI("fireplace", "No minutes set; ignoring remote turn_on");
+            return;
+          }
+          id(call_for_heat).turn_on();
+      - script.execute: publish_minutes
+    turn_off_action:
+      - switch.turn_off: call_for_heat
+    lambda: |-
+      return id(call_for_heat).state;
+  
+  # Out of Order lockout (blocks LOCAL button starts)
+  - platform: template
+    id: out_of_order
+    name: "Fireplace Out Of Order"
+    icon: "mdi:tools"
+    # ooo_flag (a restored global) is the only stored copy. DISABLED stops the
+    # switch from replaying its own saved state over it at boot.
+    restore_mode: DISABLED
+    lambda: |-
+      return id(ooo_flag);
+
+    turn_on_action:
+      - lambda: |-
+          id(ooo_flag) = true;
+          // lock out heat immediately
+          id(call_for_heat).turn_off();
+          id(minutes_left) = 0;
+      - script.execute: publish_minutes
+      - if:
+          condition:
+            lambda: 'return !id(booting);'
+          then:
+            - script.execute: save_minutes
+            - script.execute: save_ooo
+
+    turn_off_action:
+      - lambda: |-
+          id(ooo_flag) = false;
+      - if:
+          condition:
+            lambda: 'return !id(booting);'
+          then:
+            - script.execute: save_ooo
+
+  - platform: template
+    id: resume_after_power_loss
+    name: "Fireplace Resume After Power Loss"
+    icon: "mdi:restart"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action: []
+    turn_off_action: []
+
+number:
+  - platform: template
+    id: fireplace_minutes
+    name: "Fireplace Minutes"
+    icon: "mdi:timer"
+    min_value: 0
+    max_value: 120
+    step: 1
+    mode: slider            # or "box"
+    update_interval: never  # keep HA in sync with minutes_left
+    lambda: |-
+      return (float) id(minutes_left);
+    set_action:
+      - lambda: |-
+          int v = (int) x;                  // x = requested value
+          if (v < 0) v = 0;
+          if (v > 120) v = 120;
+          if (id(ooo_flag)) v = 0;          // Out of Order blocks remote starts
+
+          id(minutes_left) = v;
+          if (v > 0) {
+            id(call_for_heat).turn_on();
+          } else {
+            id(call_for_heat).turn_off();
+          }
+      - script.execute: publish_minutes
+      - script.execute: save_minutes
+
+button:
+  # Simple device reboot exposed to Home Assistant
+  - platform: restart
+    id: device_restart
+    name: "Gas Stove Controller Reboot"
+    entity_category: diagnostic
+
+  # Optional: Safe reboot that persists minutes & cleanly turns off the relay first
+  - platform: template
+    id: safe_reboot
+    name: "Gas Stove Controller Safe Reboot"
+    entity_category: diagnostic
+    on_press:
+      - script.execute: save_minutes
+      - if:
+          condition:
+            switch.is_on: call_for_heat
+          then:
+            - switch.turn_off: call_for_heat
+      - delay: 300ms
+      - button.press: device_restart
+
+# minute tick - Every minute: decrement; auto-off at 0
+interval:
+  - interval: 60s
+    then:
+      - if:
+          condition:
+            switch.is_on: call_for_heat
+          then:
+            - lambda: |-
+                if (id(minutes_left) > 0) id(minutes_left)--;
+                if (id(minutes_left) <= 0) id(call_for_heat).turn_off();
+            - if:
+                condition:
+                  lambda: 'return (id(minutes_left) == 10);'
+                then:
+                  - script.execute: save_minutes
+            - script.execute: publish_minutes
+#      - component.update: tft
+
+  - interval: 1s
+    then:
+      - lambda: |-
+          bool now = id(ip5306_usb_plugged).state;
+          static bool first = true;
+          if (first) {
+            id(last_usb_plugged) = now;
+            first = false;
+          } else if (now != id(last_usb_plugged)) {
+            id(last_usb_plugged) = now;
+            if (now) {
+              // USB power restored -> bump the backlight
+              id(backlight_bump).execute();
+            } else {
+              // USB power lost -> schedule battery shutdown
+              id(backlight_battery_shutdown).execute();
+            }
+          }
+
+# GPIO pin of the display backlight
+output:
+  - platform: ledc
+    pin: 32
+    id: gpio_32_backlight_pwm
+
+light:
+  - platform: monochromatic
+    output: gpio_32_backlight_pwm
+    name: "Display Backlight"
+    id: display_backlight
+#    restore_mode: ALWAYS_ON
+    restore_mode: RESTORE_DEFAULT_OFF
+
+font:
+  - file: "gfonts://Roboto"
+    id: font_big
+    size: 46
+  - file: "gfonts://Roboto"
+    id: font_small
+    size: 20
+  # Icon font: attempt a monochrome flame glyph
+  - file: "gfonts://Noto Emoji"
+    id: font_icon
+    size: 52        # 24–28 looks good on a 320x240
+    bpp: 8          # was 1, monochrome render
+    glyphs: ["\U0001F525"]
+    ignore_missing_glyphs: true   # lets the build proceed even if Google Fonts hiccups
+
+display:
+  - platform: mipi_spi
+    model: M5CORE
+    id: tft
+    invert_colors: true
+    data_rate: 40MHz
+    update_interval: 1s
+    lambda: |-
+      auto fg = Color::WHITE;
+      auto red_bg = Color(0x2B, 0x00, 0x00);
+      const bool heating = id(call_for_heat).state && id(minutes_left) > 0;
+
+      // Background
+      if (heating) {
+        it.fill(red_bg);
+      } else {
+        it.fill(Color::BLACK);
+      }
+
+      // Header + temp
+      it.printf(10, 10, id(font_small), fg, "Stargazer's Summit");
+      it.printf(10, 40, id(font_small), fg, "Gas Stove");
+      if (!isnan(id(basement_temp).state)) {
+        it.printf(10, 70, id(font_small), fg, "Basement: %.1f°F", id(basement_temp).state);
+      }
+
+      // Top-right status + center content
+      if (heating) {
+        // Flame via font (avoid TextAlign overload)
+        it.print(220, 30, id(font_icon), fg, "\U0001F525");
+        // Countdown (note: color BEFORE align)
+        it.printf(160, 140, id(font_big), fg, TextAlign::CENTER, "%d min", id(minutes_left));
+      // Visual hint if OOO
+      } else if (id(out_of_order).state) {
+        it.printf(160, 140, id(font_big), fg, TextAlign::CENTER, "Out of Order");
+      } else {
+        // it.printf(300, 10, id(font_small), fg, TextAlign::RIGHT, "off");
+        it.printf(160, 140, id(font_big), fg, TextAlign::CENTER, "OFF");
+      }
+
+      // Soft button labels
+      if (!id(out_of_order).state) {
+        it.printf(42, 210,  id(font_small), fg, " -10 ");
+        it.printf(120, 210, id(font_small), fg, " ON/OFF ");
+        it.printf(230, 210, id(font_small), fg, " +10 ");
+      }
+
+#display_capture:
+#  display_id: tft

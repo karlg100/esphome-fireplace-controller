@@ -1,0 +1,11 @@
+secrets.yaml
+**/secrets.yaml
+.esphome/
+**/.esphome/
+.pio/
+build/
+*.bin
+*.elf
+*.log
+.DS_Store
+__pycache__/
